@@ -8,11 +8,14 @@ from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QLabel, QPushButton, QLineEdit, QTextEdit, QComboBox, QCheckBox,
     QFileDialog, QMessageBox, QFrame, QScrollArea, QDialog,
-    QTabWidget, QSpinBox, QListWidget, QSplitter
+    QTabWidget, QSpinBox, QListWidget, QSplitter,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView
 )
 from PyQt6.QtCore import Qt, QThread, QObject, pyqtSignal, QSize, QSettings
 from PyQt6.QtGui import QFont, QPalette, QColor, QIcon
 import threading
+import conf_file
+import library
 from constants import APP_VERSION, RENDERER_DXVK, RENDERER_VKD3D, RENDERER_NAMES
 from update_checker import check_for_update, RELEASES_PAGE
 
@@ -241,6 +244,11 @@ class DetectionThread(QThread):
 class UpdateCheckSignals(QObject):
     """Carries the update-check result from its background thread to the UI thread."""
     update_available = pyqtSignal(str, str)  # version tag, release page URL
+
+
+class LatestVersionSignals(QObject):
+    """Carries the newest release tags from their background thread to the UI thread."""
+    fetched = pyqtSignal(dict)  # source key → release tag
 
 
 class ModernCard(QFrame):
@@ -925,6 +933,9 @@ class DXVKManagerGUI:
 
         self.left_tabs.addTab(install_outer, "Install")
         self.left_tabs.addTab(self._create_conf_tab(), "Config Editor")
+        self.library_tab = self._create_library_tab()
+        self.left_tabs.addTab(self.library_tab, "Library")
+        self.left_tabs.currentChanged.connect(self._on_tab_changed)
 
         return panel
 
@@ -1069,26 +1080,16 @@ class DXVKManagerGUI:
 
         # ── Shader compilation group ───────────────────────────
         card2, g2 = make_group("SHADER COMPILATION")
-        self.conf_async = QCheckBox("Enable async shader compilation")
+        self.conf_async = QCheckBox("Async shader compilation (GPLAsync builds only)")
+        self.conf_async.setChecked(True)
         self.conf_async.setStyleSheet(CHECK_STYLE)
         g2.addWidget(self.conf_async)
-
-        self.conf_async_threads = QSpinBox()
-        self.conf_async_threads.setRange(0, 32)
-        self.conf_async_threads.setSpecialValueText("Auto")
-        self.conf_async_threads.setStyleSheet(SPIN_STYLE)
-        row(g2, "Async Threads", self.conf_async_threads)
 
         self.conf_threads = QSpinBox()
         self.conf_threads.setRange(0, 32)
         self.conf_threads.setSpecialValueText("Auto")
         self.conf_threads.setStyleSheet(SPIN_STYLE)
-        row(g2, "Sync Threads", self.conf_threads)
-
-        self.conf_shadercache = QCheckBox("Enable on-disk shader cache")
-        self.conf_shadercache.setChecked(True)
-        self.conf_shadercache.setStyleSheet(CHECK_STYLE)
-        g2.addWidget(self.conf_shadercache)
+        row(g2, "Compiler Threads", self.conf_threads)
         layout.addWidget(card2)
 
         # ── Frame rate group ────────────────────────────────────
@@ -1111,14 +1112,6 @@ class DXVKManagerGUI:
         self.conf_vram.setStyleSheet(SPIN_STYLE)
         row(g3, "Max VRAM", self.conf_vram, "Caps reported VRAM — helps GPUs with limited memory.")
         layout.addWidget(card3)
-
-        # ── Debug group ────────────────────────────────────────
-        card4, g4 = make_group("DEBUG")
-        self.conf_loglevel = QComboBox()
-        self.conf_loglevel.addItems(["none", "error", "warn", "info", "debug"])
-        self.conf_loglevel.setStyleSheet(COMBO_STYLE)
-        row(g4, "Log Level", self.conf_loglevel)
-        layout.addWidget(card4)
 
         layout.addStretch()
 
@@ -1149,32 +1142,25 @@ class DXVKManagerGUI:
     def _on_hud_changed(self, value):
         self.conf_hud_custom.setVisible(value == "Custom")
 
-    def _load_conf(self, folder):
-        """Parse dxvk.conf from the game folder and update UI controls."""
-        conf_path = os.path.join(folder, "dxvk.conf")
-        defaults = {
-            "dxvk.hud": "0",
-            "dxvk.enableAsync": "False",
-            "dxvk.numAsyncThreads": "0",
-            "dxvk.maxFrameRate": "0",
-            "dxvk.numCompilerThreads": "0",
-            "dxvk.maxDeviceMemory": "0",
-            "dxvk.tearFree": "Auto",
-            "dxvk.shaderCache": "True",
-            "dxvk.logLevel": "none",
-        }
-        values = dict(defaults)
+    def _apply_conf_settings(self, settings):
+        """Show the given dxvk.conf settings in the editor."""
+        hud = settings["hud"]
+        preset = {"": "Off", "1": "FPS", "full": "Full"}.get(hud, "Custom")
+        self.conf_hud.setCurrentText(preset)
+        self.conf_hud_custom.setText(hud if preset == "Custom" else "")
+        self.conf_tearfree.setCurrentText(settings["tear_free"])
+        self.conf_async.setChecked(settings["async"])
+        self.conf_threads.setValue(settings["compiler_threads"])
+        self.conf_fps.setValue(settings["frame_rate"])
+        self.conf_vram.setValue(settings["max_vram"])
 
+    def _load_conf(self, folder):
+        """Show the game folder's dxvk.conf in the editor, or the defaults if it has none."""
+        conf_path = os.path.join(folder, "dxvk.conf")
+        settings = conf_file.DEFAULT_SETTINGS
         if os.path.exists(conf_path):
             try:
-                with open(conf_path, "r") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and not line.startswith("#") and "=" in line:
-                            k, _, v = line.partition("=")
-                            k, v = k.strip(), v.strip()
-                            if k in values:
-                                values[k] = v
+                settings = conf_file.load(conf_path)
                 self.conf_status.setText(f"Loaded: {conf_path}")
                 self.conf_status.setStyleSheet("color: #4CAF50; font-size: 9pt;")
             except Exception as e:
@@ -1183,77 +1169,29 @@ class DXVKManagerGUI:
         else:
             self.conf_status.setText("No dxvk.conf found — will create one on save.")
             self.conf_status.setStyleSheet("color: #FFB900; font-size: 9pt;")
-
-        # Apply to UI
-        hud_val = values["dxvk.hud"]
-        if hud_val in ("0", ""):
-            self.conf_hud.setCurrentText("Off")
-        elif hud_val == "1":
-            self.conf_hud.setCurrentText("FPS")
-        elif hud_val == "full":
-            self.conf_hud.setCurrentText("Full")
-        else:
-            self.conf_hud.setCurrentText("Custom")
-            self.conf_hud_custom.setText(hud_val)
-
-        self.conf_async.setChecked(values["dxvk.enableAsync"].lower() == "true")
-
-        for spin, key in [
-            (self.conf_async_threads, "dxvk.numAsyncThreads"),
-            (self.conf_fps, "dxvk.maxFrameRate"),
-            (self.conf_threads, "dxvk.numCompilerThreads"),
-            (self.conf_vram, "dxvk.maxDeviceMemory"),
-        ]:
-            try:
-                spin.setValue(int(values[key]))
-            except ValueError:
-                spin.setValue(0)
-
-        tear_val = values["dxvk.tearFree"].capitalize()
-        idx = self.conf_tearfree.findText(tear_val if tear_val in ("On", "Off") else "Auto")
-        self.conf_tearfree.setCurrentIndex(idx if idx >= 0 else 0)
-
-        self.conf_shadercache.setChecked(values["dxvk.shaderCache"].lower() != "false")
-
-        log = values["dxvk.logLevel"]
-        idx = self.conf_loglevel.findText(log)
-        self.conf_loglevel.setCurrentIndex(idx if idx >= 0 else 0)
+        self._apply_conf_settings(settings)
 
     def _save_conf(self):
-        """Write dxvk.conf to the current game folder."""
+        """Write the editor settings to dxvk.conf in the current game folder."""
         folder = self.folder_input.text()
         if not folder:
             DarkMessageBox.warning(self.window, "No Folder", "Select a game folder in the Install tab first.")
             return
 
-        hud_choice = self.conf_hud.currentText()
-        if hud_choice == "Off":
-            hud_val = "0"
-        elif hud_choice == "FPS":
-            hud_val = "1"
-        elif hud_choice == "Full":
-            hud_val = "full"
-        else:
-            hud_val = self.conf_hud_custom.text().strip() or "0"
-
-        lines = [
-            "# dxvk.conf - generated by DXVK Manager",
-            "",
-            f"dxvk.hud = {hud_val}",
-            f"dxvk.enableAsync = {'True' if self.conf_async.isChecked() else 'False'}",
-            f"dxvk.numAsyncThreads = {self.conf_async_threads.value()}",
-            f"dxvk.maxFrameRate = {self.conf_fps.value()}",
-            f"dxvk.numCompilerThreads = {self.conf_threads.value()}",
-            f"dxvk.maxDeviceMemory = {self.conf_vram.value()}",
-            f"dxvk.tearFree = {self.conf_tearfree.currentText()}",
-            f"dxvk.shaderCache = {'True' if self.conf_shadercache.isChecked() else 'False'}",
-            f"dxvk.logLevel = {self.conf_loglevel.currentText()}",
-        ]
+        hud = {"Off": "", "FPS": "1", "Full": "full"}.get(
+            self.conf_hud.currentText(), self.conf_hud_custom.text())
+        settings = {
+            "hud": hud,
+            "tear_free": self.conf_tearfree.currentText(),
+            "async": self.conf_async.isChecked(),
+            "compiler_threads": self.conf_threads.value(),
+            "frame_rate": self.conf_fps.value(),
+            "max_vram": self.conf_vram.value(),
+        }
 
         conf_path = os.path.join(folder, "dxvk.conf")
         try:
-            with open(conf_path, "w") as f:
-                f.write("\n".join(lines) + "\n")
+            conf_file.save(conf_path, settings)
             self.conf_status.setText(f"Saved: {conf_path}")
             self.conf_status.setStyleSheet("color: #4CAF50; font-size: 9pt;")
             self.log_message(f"dxvk.conf saved to {folder}")
@@ -1263,30 +1201,230 @@ class DXVKManagerGUI:
 
     def _reset_conf_defaults(self):
         """Reset all conf fields to DXVK defaults."""
-        self.conf_hud.setCurrentText("Off")
-        self.conf_hud_custom.setText("")
-        self.conf_async.setChecked(False)
-        self.conf_async_threads.setValue(0)
-        self.conf_fps.setValue(0)
-        self.conf_threads.setValue(0)
-        self.conf_vram.setValue(0)
-        self.conf_tearfree.setCurrentText("Auto")
-        self.conf_shadercache.setChecked(True)
-        self.conf_loglevel.setCurrentText("none")
+        self._apply_conf_settings(conf_file.DEFAULT_SETTINGS)
 
-    def _guess_game_name(self, folder):
-        """Turn a folder path into a readable guessed game name."""
-        name = os.path.basename(os.path.normpath(folder))
-        # Replace separators commonly found in folder names with spaces
-        for ch in ["_", "-", "."]:
-            name = name.replace(ch, " ")
-        # Collapse extra whitespace
-        name = " ".join(name.split())
-        return name
+    # ── Library tab ──────────────────────────────────────────────────────────────
+    _SMALL_BTN_STYLE = """
+        QPushButton {
+            background-color: #2D2D2D; color: #C8C8C8; border: 1px solid #3A3A3A;
+            padding: 9px 14px; border-radius: 6px; font-weight: 500; font-size: 9.5pt;
+        }
+        QPushButton:hover { background-color: #3A3A3A; color: #FFF; }
+        QPushButton:disabled { background-color: #202020; color: #5A5A5A; }"""
+
+    def _create_library_tab(self):
+        """Build the tab listing every game with DXVK or vkd3d-proton installed."""
+        self._library_entries = []
+        self._latest_versions = {}
+        self._library_checking = False
+        self._latest_signals = LatestVersionSignals()
+        self._latest_signals.fetched.connect(self._on_latest_versions)
+
+        tab = QWidget()
+        tab.setStyleSheet("background: transparent;")
+        layout = QVBoxLayout(tab)
+        layout.setSpacing(10)
+        layout.setContentsMargins(0, 10, 10, 0)
+
+        self.library_status = QLabel()
+        self.library_status.setStyleSheet("color: #B8B8B8; font-size: 9pt;")
+        self.library_status.setWordWrap(True)
+        layout.addWidget(self.library_status)
+
+        self.library_table = QTableWidget(0, 4)
+        self.library_table.setHorizontalHeaderLabels(["Game", "Renderer", "Installed", "Status"])
+        self.library_table.verticalHeader().hide()
+        self.library_table.setShowGrid(False)
+        self.library_table.setWordWrap(False)
+        self.library_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.library_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.library_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        header = self.library_table.horizontalHeader()
+        header.setHighlightSections(False)
+        header.setDefaultAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.library_table.setStyleSheet("""
+            QTableWidget {
+                background-color: #1E1E1E; color: #E0E0E0; border: 1px solid #3C3C3C;
+                border-radius: 6px; font-size: 9.5pt; outline: none;
+            }
+            QTableWidget::item { padding: 6px 10px; border: none; }
+            QTableWidget::item:selected { background-color: #0F4C7A; color: #FFFFFF; }
+            QHeaderView { background-color: transparent; border-radius: 0; }
+            QHeaderView::section {
+                background-color: #262626; color: #9A9A9A; border: none;
+                border-bottom: 1px solid #3C3C3C; padding: 7px 10px; font-size: 8.5pt;
+            }
+        """)
+        self.library_table.itemSelectionChanged.connect(self._update_library_buttons)
+        self.library_table.itemDoubleClicked.connect(lambda _item: self._open_library_game())
+        layout.addWidget(self.library_table, 1)
+
+        self.library_update_btn = QPushButton("Update")
+        self.library_update_btn.setToolTip("Install the newest release from the same source")
+        self.library_update_btn.setStyleSheet("""
+            QPushButton { background:#0078D4; color:white; border:none;
+                padding:9px 22px; border-radius:6px; font-weight:600; font-size:9.5pt; }
+            QPushButton:hover { background:#106EBE; }
+            QPushButton:disabled { background:#404040; color:#808080; }""")
+        self.library_update_btn.clicked.connect(self._update_library_game)
+        self.library_restore_btn = QPushButton("Restore")
+        self.library_restore_btn.setToolTip("Put this game's original DLLs back")
+        self.library_restore_btn.clicked.connect(self._restore_library_game)
+        self.library_open_btn = QPushButton("Open")
+        self.library_open_btn.setToolTip("Open this game in the Install and Config Editor tabs")
+        self.library_open_btn.clicked.connect(self._open_library_game)
+        self.library_refresh_btn = QPushButton("Refresh")
+        self.library_refresh_btn.setToolTip("Reload the list and check for new releases again")
+        self.library_refresh_btn.clicked.connect(self._recheck_library)
+
+        buttons = QHBoxLayout()
+        buttons.setSpacing(8)
+        buttons.addWidget(self.library_update_btn)
+        for btn in (self.library_restore_btn, self.library_open_btn, self.library_refresh_btn):
+            btn.setStyleSheet(self._SMALL_BTN_STYLE)
+            buttons.addWidget(btn)
+        buttons.insertStretch(3)
+        layout.addLayout(buttons)
+
+        self._update_library_buttons()
+        return tab
+
+    def _on_tab_changed(self, index):
+        if self.left_tabs.widget(index) is self.library_tab:
+            self.refresh_library()
+
+    def _recheck_library(self):
+        """Forget the known release versions and look everything up again."""
+        self._latest_versions = {}
+        self.refresh_library()
+
+    def refresh_library(self):
+        """Reload the list from disk, then look up any release versions not known yet."""
+        selected = self._selected_library_entry()
+        entries, unreachable = library.load_library(
+            self.manager.logger.get_logs(), self.manager.file_manager.read_manifest)
+        self._library_entries = entries
+        self._library_unreachable = unreachable
+
+        self.library_table.clearSelection()  # rows may now hold different games
+        self.library_table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            for column, text in enumerate([entry.name, entry.renderer_name, entry.version, ""]):
+                item = QTableWidgetItem(text)
+                item.setToolTip(entry.folder)
+                self.library_table.setItem(row, column, item)
+            if selected and (entry.folder, entry.renderer) == (selected.folder, selected.renderer):
+                self.library_table.selectRow(row)
+        self._show_library_status()
+
+        unknown = {e.source for e in entries} - set(self._latest_versions)
+        if unknown and not self._library_checking:
+            self._library_checking = True
+            self._show_library_status()
+
+            def worker():
+                self._latest_signals.fetched.emit(library.fetch_latest_versions(sorted(unknown)))
+
+            # Daemon thread for the same reason as the update check: a hung request
+            # must never delay closing the app.
+            threading.Thread(target=worker, name="library-versions", daemon=True).start()
+
+    def _on_latest_versions(self, versions):
+        self._library_checking = False
+        self._latest_versions.update(versions)
+        self._show_library_status()
+
+    def _library_entry_status(self, entry):
+        """Returns (text, color) for the Status column."""
+        latest = self._latest_versions.get(entry.source)
+        if entry.missing_dlls:
+            return "DLLs missing", "#FF8A80"
+        if latest is None:
+            return ("Checking..." if self._library_checking else "Couldn't check"), "#9A9A9A"
+        if library.has_update(entry, latest):
+            return f"{latest} available", "#FFB900"
+        return "Up to date", "#6CCB5F"
+
+    def _show_library_status(self):
+        """Fill the Status column and the summary line above the table."""
+        for row, entry in enumerate(self._library_entries):
+            text, color = self._library_entry_status(entry)
+            item = self.library_table.item(row, 3)
+            item.setText(text)
+            item.setForeground(QColor(color))
+            if entry.missing_dlls:
+                item.setToolTip(f"Missing: {', '.join(entry.missing_dlls)}. Use Reinstall to put them back.")
+
+        games = len({e.folder for e in self._library_entries})
+        if games:
+            summary = f"{games} game{'s' if games != 1 else ''} with DXVK or vkd3d-proton installed."
+        else:
+            summary = "No games yet. Games you install DXVK or vkd3d-proton for will show up here."
+        if self._library_unreachable:
+            summary += (f" {self._library_unreachable} not shown because the game folder "
+                        f"can't be found (deleted, moved or on a disconnected drive).")
+        self.library_status.setText(summary)
+        self._update_library_buttons()
+
+    def _selected_library_entry(self):
+        rows = self.library_table.selectionModel().selectedRows()
+        if rows and rows[0].row() < len(self._library_entries):
+            return self._library_entries[rows[0].row()]
+        return None
+
+    def _update_library_buttons(self):
+        """Enable only the actions that make sense for the selected game."""
+        entry = self._selected_library_entry()
+        idle = self.install_btn.isEnabled()
+        outdated = entry is not None and library.has_update(entry, self._latest_versions.get(entry.source))
+        broken = entry is not None and bool(entry.missing_dlls)
+        self.library_update_btn.setText("Reinstall" if broken and not outdated else "Update")
+        self.library_update_btn.setEnabled(idle and (outdated or broken))
+        self.library_restore_btn.setEnabled(idle and entry is not None)
+        self.library_open_btn.setEnabled(idle and entry is not None)
+
+    def _update_library_game(self):
+        """Install the newest release over the selected game's current one."""
+        entry = self._selected_library_entry()
+        if entry is None:
+            return
+        latest = self._latest_versions.get(entry.source)
+        # Without a newer release this is a repair, so stay on the installed version
+        version = latest if library.has_update(entry, latest) else entry.version
+        action = "Reinstall" if version == entry.version else "Update"
+        if not DarkMessageBox.question(
+            self.window,
+            f"{action} {entry.renderer_name}",
+            f"{action} {entry.renderer_name} for {entry.name}?\n\n"
+            f"Installed: {entry.version}\n"
+            f"New: {version}\n"
+            f"Game Folder: {entry.folder}\n\n"
+            f"Your original DLL backup is kept.\n"
+            f"Make sure your game is NOT running."
+        ):
+            return
+        self._start_installation(entry.folder, entry.architecture, entry.directx_version,
+                                 entry.source, version, entry.renderer_name)
+
+    def _restore_library_game(self):
+        entry = self._selected_library_entry()
+        if entry is not None:
+            self._restore_folder(entry.folder)
+
+    def _open_library_game(self):
+        """Load the selected game into the Install and Config Editor tabs."""
+        entry = self._selected_library_entry()
+        if entry is None or not self.install_btn.isEnabled():
+            return
+        self.folder_input.setText(entry.folder)
+        self.analyze_game_folder(entry.folder)
+        self.left_tabs.setCurrentIndex(0)
 
     def _update_wiki_button(self, folder):
         """Enable the PCGamingWiki button, keeping its label short and fixed."""
-        game_name = self._guess_game_name(folder)
+        game_name = library.guess_game_name(folder)
         self._wiki_game_name = game_name
         self.wiki_btn.setEnabled(True)
         self.wiki_btn.setText("🌐  Search PCGamingWiki")
@@ -1676,12 +1814,15 @@ class DXVKManagerGUI:
         ):
             return
         
-        backup_enabled = True  # Always enabled
-        
+        self._start_installation(folder, architecture, directx_version, source_key, version_tag, renderer_name)
+
+    def _start_installation(self, folder, architecture, directx_version, source_key, version_tag, renderer_name):
+        """Run an installation in the background; used by the Install and Library tabs."""
         # Disable buttons
         self.install_btn.setEnabled(False)
         self.uninstall_btn.setEnabled(False)
         self.install_btn.setText("Installing...")
+        self._update_library_buttons()
         
         # Stop previous thread if running
         if self.install_thread and self.install_thread.isRunning():
@@ -1690,7 +1831,7 @@ class DXVKManagerGUI:
         
         # Start installation thread
         self.install_thread = InstallationThread(
-            self.manager, folder, architecture, directx_version, backup_enabled,
+            self.manager, folder, architecture, directx_version, True,  # always back up
             source=source_key, version=version_tag, renderer_name=renderer_name
         )
         self.install_thread.log_signal.connect(self.log_message)
@@ -1701,9 +1842,10 @@ class DXVKManagerGUI:
         """Handle installation completion."""
         self.install_btn.setEnabled(True)
         self.uninstall_btn.setEnabled(True)
-        renderer_name = self._current_renderer_name()
-        self.install_btn.setText(f"Install {renderer_name}")
+        self.install_btn.setText(f"Install {self._current_renderer_name()}")
+        self.refresh_library()
 
+        renderer_name = self.install_thread.renderer_name
         if success:
             DarkMessageBox.information(
                 self.window,
@@ -1733,12 +1875,16 @@ class DXVKManagerGUI:
         if not folder:
             DarkMessageBox.critical(self.window, "Error", "Please select a game folder first.")
             return
-        
+        self._restore_folder(folder)
+
+    def _restore_folder(self, folder):
+        """Remove everything installed in folder and put the original DLLs back, after asking."""
         if not DarkMessageBox.question(
             self.window,
             "Confirm Uninstall",
-            "Are you sure you want to uninstall DXVK and restore backups?\n\n"
-            "This will restore the original DirectX DLL files from backup."
+            f"Remove DXVK and vkd3d-proton from this game and restore the original DLLs?\n\n"
+            f"Game Folder: {folder}\n\n"
+            f"Make sure your game is NOT running."
         ):
             return
         
@@ -1752,6 +1898,7 @@ class DXVKManagerGUI:
         try:
             with redirect_stdout(stdout_capture), redirect_stderr(stderr_capture):
                 success = self.manager.uninstall_dxvk(folder)
+            self.refresh_library()
             
             # Emit captured stdout
             stdout_output = stdout_capture.getvalue()

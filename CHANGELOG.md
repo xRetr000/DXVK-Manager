@@ -2,13 +2,38 @@
 
 All notable changes to the DXVK Manager Tool will be documented in this file.
 
-## [Unreleased]
+## [0.8.0] - Unreleased
 
 ### Added
+- **Game library.** A new Library tab lists every game that has DXVK or vkd3d-proton
+  installed, with its version and whether a newer release is out. Games can be
+  updated or restored from the list, and an install whose DLLs went missing can be
+  repaired. Games installed with earlier versions show up as well.
 - **Update notifications.** On launch the app checks GitHub in the background for a
   newer release and, if there is one, shows a banner with a link to the release
   page. It never downloads or installs anything itself, and stays silent when
   offline or rate-limited. The window title now shows the running version.
+
+### Fixed
+- **Config Editor settings that had no effect.** Tear-Free was saved as `On`/`Off`,
+  which DXVK ignores (it expects `True`/`False`), and Max VRAM was saved under a name
+  DXVK doesn't read (now `dxgi.maxDeviceMemory`). Opening and saving an existing
+  config repairs it.
+- The frame rate cap now also works with DXVK versions before 3.0.
+- Saving no longer deletes comments, other options or per-game sections from
+  `dxvk.conf`.
+- Settings left at their default are no longer written, so they don't override the
+  fixes DXVK has built in for specific games.
+- PCGamingWiki search uses the game's name instead of `Win64` or `Bin32` when the
+  `.exe` is in such a subfolder.
+
+### Changed
+- Async shader compilation is labelled as GPLAsync-only and shown as on by default,
+  matching what GPLAsync does.
+
+### Removed
+- Async Threads, Shader Cache and Log Level from the Config Editor. DXVK doesn't read
+  any of them from `dxvk.conf`.
 
 ## [0.7.0] - 2026-09-25
 

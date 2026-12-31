@@ -140,7 +140,7 @@ class DXVKManager:
                 
                 # Step 7: Log the installation
                 self.logger.log_installation(game_folder, architecture, directx_version, resolved_version,
-                                             renderer=renderer_name)
+                                             renderer=renderer_name, source=downloader.source_key)
 
                 print(f"{renderer_name} installation completed successfully! Installed: {', '.join(installed_dlls)}")
                 return True

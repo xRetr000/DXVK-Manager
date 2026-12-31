@@ -114,6 +114,8 @@ def build_executable():
         "--hidden-import", "logger",
         "--hidden-import", "github_downloader",
         "--hidden-import", "update_checker",
+        "--hidden-import", "conf_file",
+        "--hidden-import", "library",
         "--hidden-import", "constants",
         # Standard library modules
         "--hidden-import", "zipfile",

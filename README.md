@@ -40,7 +40,8 @@ No Python, no dependencies, no setup.
 - **Multiple executables handled** — if a folder has several `.exe` files, you pick the right one instead of guessing wrong
 - **Choose your DXVK source and version** — install from the official [doitsujin/dxvk](https://github.com/doitsujin/dxvk) or the [GPLAsync](https://gitlab.com/Ph42oN/dxvk-gplasync) fork, and pick a specific release instead of always grabbing latest
 - **Direct3D 12 support via vkd3d-proton** — for D3D12 games (which DXVK doesn't cover), switch the renderer to [vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) and it installs `d3d12.dll` / `d3d12core.dll` the same way
-- **Built-in dxvk.conf editor** — tune HUD display, async shader compilation, frame rate cap, VRAM budget, Tear-Free, shader cache, and log level from a GUI, no text file editing
+- **Built-in dxvk.conf editor** — tune HUD display, frame rate cap, VRAM budget, Tear-Free, compiler threads, and GPLAsync's async shader compilation from a GUI, no text file editing
+- **Game library** — see every game you've installed DXVK or vkd3d-proton for, which ones have a newer release available, and update or restore them from one list
 - **PCGamingWiki integration** — jump straight to a game's compatibility page with one click
 - **Update notifications** — tells you when a new version is out and links you to the release page; nothing is downloaded or installed without you
 - **Safe by design** — original DLLs are always backed up before anything is touched, and restored cleanly on uninstall

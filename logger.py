@@ -30,7 +30,8 @@ class Logger:
         except (json.JSONDecodeError, ValueError):
             return []
 
-    def log_installation(self, game_path, architecture, directx_version, dxvk_version, renderer="DXVK"):
+    def log_installation(self, game_path, architecture, directx_version, dxvk_version, renderer="DXVK",
+                         source=None):
         """Logs a DXVK / vkd3d-proton installation event."""
         log_entry = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
@@ -38,6 +39,7 @@ class Logger:
             "architecture": architecture,
             "directx_version": directx_version,
             "renderer": renderer,
+            "source": source,
             "dxvk_version": dxvk_version,
         }
         self._append_to_log(log_entry)
